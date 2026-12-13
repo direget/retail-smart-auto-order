@@ -1,0 +1,124 @@
+services:
+  # miniO
+  minio:
+    image: minio/minio:latest
+    container_name: minio
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    command: server /data --console-address ":9001"
+    volumes:
+      - minio_data:/data
+    networks:
+      - retail_net
+
+  # ClickHouse 
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.8-alpine
+    container_name: clickhouse
+    ports:
+      - "8123:8123"
+      - "9009:9000"
+    environment:
+      CLICKHOUSE_DB: retail_dwh
+      CLICKHOUSE_USER: admin
+      CLICKHOUSE_PASSWORD: clickhouse_pass
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    volumes:
+      - ch_data:/var/lib/clickhouse
+    networks:
+      - retail_net
+
+  # 3. APACHE SPARK (Мастер-узел и воркер для обработки и DQ)
+  spark-master:
+    image: bitnami/spark:3.5
+    container_name: spark-master
+    environment:
+      - SPARK_MODE=master
+      - SPARK_RPC_AUTHENTICATION_ENABLED=no
+      - SPARK_RPC_ENCRYPTION_ENABLED=no
+    ports:
+      - "8085:8080"
+      - "7077:7077"
+    volumes:
+      - ./spark_apps:/opt/bitnami/spark/apps
+    networks:
+      - retail_net
+
+  spark-worker:
+    image: bitnami/spark:3.5
+    container_name: spark-worker
+    environment:
+      - SPARK_MODE=worker
+      - SPARK_MASTER_URL=spark://spark-master:7077
+      - SPARK_WORKER_MEMORY=2G
+      - SPARK_WORKER_CORES=2
+    depends_on:
+      - spark-master
+    volumes:
+      - ./spark_apps:/opt/bitnami/spark/apps
+    networks:
+      - retail_net
+
+  # 4. APACHE AIRFLOW (Оркестрация пайплайнов)
+  airflow:
+    image: apache/airflow:2.10.2-python3.11
+    container_name: airflow
+    ports:
+      - "8080:8080"
+    environment:
+      - AIRFLOW__CORE__EXECUTOR=SequentialExecutor
+      - AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=sqlite:////opt/airflow/airflow.db
+      - AIRFLOW__CORE__LOAD_EXAMPLES=False
+      - _AIRFLOW_WWW_USER_CREATE=True
+      - _AIRFLOW_WWW_USER_USERNAME=admin
+      - _AIRFLOW_WWW_USER_PASSWORD=admin
+      - _PIP_ADDITIONAL_REQUIREMENTS=boto3 clickhouse-connect apache-airflow-providers-apache-spark
+      # Переменные для нашего скрипта генерации данных внутри Airflow
+      - MINIO_ENDPOINT=http://minio:9000
+      - MINIO_ACCESS_KEY=minioadmin
+      - MINIO_SECRET_KEY=minioadmin
+    volumes:
+      - ./dags:/opt/airflow/dags
+      - ./scripts:/opt/airflow/scripts
+      - airflow_data:/opt/airflow
+    command: standalone
+    networks:
+      - retail_net
+
+  # 5. APACHE SUPERSET (BI-визуализация)
+  superset:
+    image: apache/superset:4.0.2
+    container_name: superset
+    ports:
+      - "8088:8088"
+    environment:
+      - SUPERSET_SECRET_KEY=super_secret_key_for_retail_project_2026
+    volumes:
+      - superset_data:/app/superset_home
+    command: >
+      /bin/sh -c "
+      pip install clickhouse-connect &&
+      superset db upgrade &&
+      superset fab create-admin --username admin --firstname Admin --lastname User --email admin@superset.com --password admin || true &&
+      superset init &&
+      /usr/bin/run-server.sh"
+    networks:
+      - retail_net
+
+volumes:
+  minio_data:
+  ch_data:
+  airflow_data:
+  superset_data:
+
+networks:
+  retail_net:
+    driver: bridge
