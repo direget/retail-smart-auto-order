@@ -69,6 +69,8 @@ services:
   airflow:
     image: apache/airflow:2.10.2-python3.11
     container_name: airflow
+    group_add:
+      - "998"
     ports:
       - "8080:8080"
     environment:
